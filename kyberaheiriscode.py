@@ -25,7 +25,8 @@ from pkpekeygen import kPkeKeyGen
 from pkpeencrypt import kPkeEncrypt
 from pkpedecrypt import kPkeDecrypt
 from aheeval import aheeval
-
+import pandas as pd
+import argparse
 import os
 import csv
 import numpy as np
@@ -245,17 +246,34 @@ def calculate_genuine_distances(encrypted_data):
 # IMPOSTER PAIR DISTANCES
 # =========================================================
 
-def calculate_imposter_distances(encrypted_data):
+
+# =========================================================
+# IMPOSTER PAIR DISTANCES WITH MAXIMUM LIMIT
+# =========================================================
+
+def calculate_imposter_distances(encrypted_data,MAX_IMPOSTER):
 
     imposter_distances = []
     imposter_records = []
 
     folders = sorted(encrypted_data.keys())
 
-    total_pairs = sum(
+    total_possible_pairs = sum(
         len(encrypted_data[f1]) * len(encrypted_data[f2])
         for f1, f2 in combinations(folders, 2)
     )
+
+    # Apply maximum imposter limit
+    total_pairs = (
+        min(MAX_IMPOSTER, total_possible_pairs)
+        if MAX_IMPOSTER is not None
+        else total_possible_pairs
+    )
+
+    print("\n========== IMPOSTER COMPARISONS ==========")
+    print("Total possible pairs:", total_possible_pairs)
+    print("Maximum pairs requested:", MAX_IMPOSTER)
+    print("Pairs to evaluate:", total_pairs)
 
     with tqdm(
         total=total_pairs,
@@ -269,20 +287,32 @@ def calculate_imposter_distances(encrypted_data):
             samples2 = encrypted_data[folder2]
 
             for s1 in samples1:
+
                 for s2 in samples2:
 
+                    # Stop when maximum limit is reached
+                    if len(imposter_distances) >= total_pairs:
+                        print("\nMaximum imposter limit reached.")
+                        return imposter_distances, imposter_records
+
                     hd = encrypted_hamming_distance(s1, s2)
+
                     normalized_hd = hd / IRISCODE_BITS
 
                     imposter_distances.append(normalized_hd)
 
                     imposter_records.append([
-                        folder1, s1["name"],
-                        folder2, s2["name"],
-                        hd, normalized_hd
+                        folder1,
+                        s1["name"],
+                        folder2,
+                        s2["name"],
+                        hd,
+                        normalized_hd
                     ])
 
                     pbar.update(1)
+
+    print("\nTotal imposter comparisons:", len(imposter_distances))
 
     return imposter_distances, imposter_records
 
@@ -388,6 +418,76 @@ def find_optimal_eer(
 
 
 # =========================================================
+# FRR AT FIXED FAR
+# =========================================================
+
+def calculate_at_target_far(
+    genuine_distances,
+    imposter_distances,
+    target_far
+):
+
+    genuine = np.asarray(genuine_distances)
+    imposter = np.asarray(imposter_distances)
+
+    all_scores = np.concatenate([
+        genuine,
+        imposter
+    ])
+
+    # Include a threshold below the minimum score
+    # to allow a zero-FAR operating point.
+
+    thresholds = np.concatenate([
+        [np.nextafter(np.min(all_scores), -np.inf)],
+        np.unique(all_scores)
+    ])
+
+    results = []
+
+    for threshold in thresholds:
+
+        far, frr, gar = calculate_far_frr(
+            genuine,
+            imposter,
+            threshold
+        )
+
+        results.append({
+            "threshold": threshold,
+            "FAR": far,
+            "FRR": frr,
+            "GAR": gar
+        })
+
+    results_df = pd.DataFrame(results)
+
+    # Highest threshold that does not exceed target FAR
+
+    valid = results_df[
+        results_df["FAR"] <= target_far
+    ]
+
+    if valid.empty:
+
+        raise ValueError(
+            f"No valid threshold for target FAR={target_far}"
+        )
+
+    best = valid.loc[
+        valid["threshold"].idxmax()
+    ]
+
+    return (
+        best["threshold"],
+        best["FAR"],
+        best["FRR"],
+        best["GAR"]
+    )
+
+
+
+# =========================================================
 # PRINT STATISTICS
 # =========================================================
 
@@ -458,13 +558,13 @@ def plot_distributions(genuine, imposter):
     plt.tight_layout()
 
     plt.savefig(
-        "iris_hd_distributions.png",
+        "iris_hd_distributions_IIT_D_kyber.png",
         dpi=300
     )
 
     plt.close()
 
-    print("\nSaved iris_hd_distributions.png")
+    print("\nSaved iris_hd_distributions_IIT_D_kyber.png")
 
 
 # =========================================================
@@ -517,13 +617,13 @@ def plot_far_frr(results, optimal_threshold, eer):
     plt.tight_layout()
 
     plt.savefig(
-        "iris_far_frr_eer.png",
+        "iris_far_frr_eer_IIT_D_kyber.png",
         dpi=300
     )
 
     plt.close()
 
-    print("Saved iris_far_frr_eer.png")
+    print("Saved iris_far_frr_eer_IIT_D_kyber.png")
 
 
 # =========================================================
@@ -536,7 +636,7 @@ def save_comparison_results(
 ):
 
     with open(
-        "iris_hamming_results_IIT_D.csv",
+        "iris_hamming_results_IIT_D_kyber.csv",
         "w",
         newline=""
     ) as f:
@@ -591,7 +691,7 @@ def save_comparison_results(
 def save_eer_results(results):
 
     with open(
-        "iris_eer_results_IIT_D.csv",
+        "iris_eer_results_IIT_D_kyber.csv",
         "w",
         newline=""
     ) as f:
@@ -611,10 +711,83 @@ def save_eer_results(results):
 
 
 # =========================================================
+# SAVE FIXED FAR RESULTS
+# =========================================================
+
+def save_fixed_far_results(
+    threshold_far_01,
+    achieved_far_01,
+    frr_at_01,
+    gar_at_01,
+    threshold_far_1,
+    achieved_far_1,
+    frr_at_1,
+    gar_at_1
+):
+
+    with open(
+        "iris_fixed_far_results_IIT_D_kyber.csv",
+        "w",
+        newline=""
+    ) as f:
+
+        writer = csv.writer(f)
+
+        writer.writerow([
+            "Target FAR",
+            "Threshold",
+            "Achieved FAR",
+            "FRR",
+            "GAR"
+        ])
+
+        writer.writerow([
+            0.001,
+            threshold_far_01,
+            achieved_far_01,
+            frr_at_01,
+            gar_at_01
+        ])
+
+        writer.writerow([
+            0.01,
+            threshold_far_1,
+            achieved_far_1,
+            frr_at_1,
+            gar_at_1
+        ])
+
+    print(
+        "Saved iris_fixed_far_results_IIT_D_kyber.csv"
+    )
+
+
+
+# =========================================================
 # MAIN
 # =========================================================
 
 def main():
+
+    # =========================================================
+# COMMAND LINE ARGUMENTS
+# =========================================================
+
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--max-imposter",
+        type=int,
+        default=None,
+        help="Maximum number of imposter comparisons. Default: all pairs."
+    )
+
+    args = parser.parse_args()
+
+    MAX_IMPOSTER = args.max_imposter
+
+    if MAX_IMPOSTER is not None and MAX_IMPOSTER < 1:
+        parser.error("--max-imposter must be greater than 0")
 
     if not DATASET_PATH.exists():
 
@@ -642,7 +815,7 @@ def main():
 
     # Imposter comparisons
     imposter_distances, imposter_records = (
-        calculate_imposter_distances(encrypted_data)
+        calculate_imposter_distances(encrypted_data, MAX_IMPOSTER)
     )
 
     if not genuine_distances or not imposter_distances:
@@ -670,6 +843,41 @@ def main():
         imposter
     )
 
+
+
+        
+    # =========================================================
+    # FRR AT FIXED FAR OPERATING POINTS
+    # =========================================================
+
+    # 0.1% FAR
+
+    (
+        threshold_far_01,
+        achieved_far_01,
+        frr_at_01,
+        gar_at_01
+    ) = calculate_at_target_far(
+        genuine,
+        imposter,
+        target_far=0.001
+    )
+
+
+    # 1% FAR
+
+    (
+        threshold_far_1,
+        achieved_far_1,
+        frr_at_1,
+        gar_at_1
+    ) = calculate_at_target_far(
+        genuine,
+        imposter,
+        target_far=0.01
+    )
+
+
     # Print final results
     print("\n")
     print("=" * 55)
@@ -696,6 +904,64 @@ def main():
 
     print("=" * 55)
 
+    
+    # =========================================================
+    # FIXED FAR PERFORMANCE RESULTS
+    # =========================================================
+
+    print("\n")
+    print("=" * 55)
+    print("          FIXED FAR PERFORMANCE RESULTS")
+    print("=" * 55)
+
+    print("\n========== PERFORMANCE AT 0.1% FAR ==========")
+
+    print(
+        f"Target FAR       : 0.1000%"
+    )
+
+    print(
+        f"Threshold        : {threshold_far_01:.8f}"
+    )
+
+    print(
+        f"Achieved FAR     : {achieved_far_01 * 100:.4f}%"
+    )
+
+    print(
+        f"FRR              : {frr_at_01 * 100:.4f}%"
+    )
+
+    print(
+        f"GAR              : {gar_at_01 * 100:.4f}%"
+    )
+
+
+    print("\n========== PERFORMANCE AT 1% FAR ==========")
+
+    print(
+        f"Target FAR       : 1.0000%"
+    )
+
+    print(
+        f"Threshold        : {threshold_far_1:.8f}"
+    )
+
+    print(
+        f"Achieved FAR     : {achieved_far_1 * 100:.4f}%"
+    )
+
+    print(
+        f"FRR              : {frr_at_1 * 100:.4f}%"
+    )
+
+    print(
+        f"GAR              : {gar_at_1 * 100:.4f}%"
+    )
+
+    print("=" * 55)
+
+
     # Generate plots
     plot_distributions(
         genuine,
@@ -716,6 +982,18 @@ def main():
 
     save_eer_results(
         roc_results
+    )
+
+
+    save_fixed_far_results(
+        threshold_far_01,
+        achieved_far_01,
+        frr_at_01,
+        gar_at_01,
+        threshold_far_1,
+        achieved_far_1,
+        frr_at_1,
+        gar_at_1
     )
 
     print("\nEvaluation completed successfully.")
