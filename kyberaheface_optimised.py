@@ -610,6 +610,61 @@ def print_statistics(statistics):
 
     print("=" * 60)
 
+# ============================================================
+    # 12. PRINT BIOMETRIC METRICS
+    # ============================================================
+
+
+def print_biometric_metrics(metrics):
+
+    print("\n" + "=" * 65)
+    print("       BIOMETRIC VERIFICATION RESULTS")
+    print("=" * 65)
+
+    # 1. EER
+    print("\n1. MINIMUM EQUAL ERROR RATE (EER)")
+
+    eer = metrics["minimum_EER"]
+
+    print(f"Threshold       : {eer['threshold']}")
+    print(f"FAR             : {eer['FAR']:.6f}%")
+    print(f"FRR             : {eer['FRR']:.6f}%")
+    print(f"Minimum EER     : {eer['EER']:.6f}%")
+    print(f"FAR-FRR gap     : {eer['difference']:.6f}%")
+
+    # 2. FRR at 0.1% FAR
+    print("\n2. FRR AT 0.1% FAR")
+
+    result = metrics["FRR_at_0.1_percent_FAR"]
+
+    if result is not None:
+        print(f"Target FAR      : {result['target_FAR']:.4f}%")
+        print(f"Threshold       : {result['threshold']}")
+        print(f"Actual FAR      : {result['actual_FAR']:.6f}%")
+        print(f"FRR             : {result['FRR']:.6f}%")
+    else:
+        print("No valid operating point found.")
+
+    # 3. FRR at 0.01% FAR
+    print("\n3. FRR AT 0.01% FAR")
+
+    result = metrics["FRR_at_0.01_percent_FAR"]
+
+    if result is not None:
+        print(f"Target FAR      : {result['target_FAR']:.4f}%")
+        print(f"Threshold       : {result['threshold']}")
+        print(f"Actual FAR      : {result['actual_FAR']:.6f}%")
+        print(f"FRR             : {result['FRR']:.6f}%")
+    else:
+        print("No valid operating point found.")
+
+    # 4. Dataset information
+    print("\nDATASET INFORMATION")
+
+    print(f"Genuine pairs   : {metrics['total_genuine_pairs']}")
+    print(f"Imposter pairs  : {metrics['total_imposter_pairs']}")
+
+    print("=" * 65)
 
 # ============================================================
 # 13. MAIN PIPELINE
@@ -624,6 +679,13 @@ def main():
     parser.add_argument(
         "--face-dir",
         required=True
+    )
+
+    parser.add_argument(
+        "--max-genuine",
+        type=int,
+        default=None,
+        help="Maximum number of genuine pairs to evaluate"
     )
 
     parser.add_argument(
@@ -682,15 +744,21 @@ def main():
 
     # 5. Genuine pair generation
 
+        
+    # ============================================================
+    # 5. GENUINE PAIR GENERATION
+    # ============================================================
+
     print("\n5. Generating genuine pairs...")
 
     genuine_pairs = generate_genuine_pairs(encrypted_dataset)
 
-    print(f"Total genuine pairs: {len(genuine_pairs)}")
+    print(f"Total available genuine pairs: {len(genuine_pairs)}")
 
-    # 6. Imposter pair generation
 
-    # 6. Imposter pair generation
+    # ============================================================
+    # 6. IMPOSTER PAIR GENERATION
+    # ============================================================
 
     print("\n6. Generating imposter pairs...")
 
@@ -698,7 +766,18 @@ def main():
 
     print(f"Total available imposter pairs: {len(imposter_pairs)}")
 
-    # Apply imposter limit
+
+    # ============================================================
+    # 7. APPLY PAIR LIMITS
+    # ============================================================
+
+    if args.max_genuine is not None:
+
+        if args.max_genuine < 0:
+            raise SystemExit("--max-genuine cannot be negative.")
+
+        genuine_pairs = genuine_pairs[:args.max_genuine]
+
 
     if args.max_imposters is not None:
 
@@ -707,11 +786,43 @@ def main():
 
         imposter_pairs = imposter_pairs[:args.max_imposters]
 
+
+    print(f"\nGenuine pairs selected : {len(genuine_pairs)}")
     print(f"Imposter pairs selected: {len(imposter_pairs)}")
+
+
+    # Validate selected pairs
+
+    if not genuine_pairs:
+        raise SystemExit("No genuine pairs selected.")
+
+    if not imposter_pairs:
+        raise SystemExit("No imposter pairs selected.")
 
     # 7. Genuine pair evaluation
 
     
+    # 8. Imposter pair evaluation
+
+    
+    # 7. Genuine pair evaluation
+
+    print("\n7. Evaluating genuine pairs...")
+
+    (
+        genuine_results,
+        genuine_eval_time,
+        genuine_decrypt_time
+    ) = evaluate_all_genuine_pairs(
+        genuine_pairs,
+        sk
+    )
+
+    genuine_total_time = (
+        genuine_eval_time + genuine_decrypt_time
+    )
+
+
     # 8. Imposter pair evaluation
 
     print("\n8. Evaluating imposter pairs...")
@@ -729,20 +840,6 @@ def main():
         imposter_eval_time + imposter_decrypt_time
     )
 
-    print("\n7. Evaluating genuine pairs...")
-
-    (
-        genuine_results,
-        genuine_eval_time,
-        genuine_decrypt_time
-    ) = evaluate_all_genuine_pairs(
-        genuine_pairs,
-        sk
-    )
-
-    genuine_total_time = (
-        genuine_eval_time + genuine_decrypt_time
-    )
 
 
     # 9. Overall statistics
@@ -822,73 +919,6 @@ def main():
 
     print_statistics(statistics)
 
-    
-
-
-    # ============================================================
-    # 12. PRINT BIOMETRIC METRICS
-    # ============================================================
-
-    def print_biometric_metrics(metrics):
-
-        print("\n" + "=" * 65)
-        print("             BIOMETRIC VERIFICATION RESULTS")
-        print("=" * 65)
-
-        print("\n1. MINIMUM EQUAL ERROR RATE (EER)")
-
-        eer = metrics["minimum_EER"]
-
-        print(f"Threshold       : {eer['threshold']}")
-        print(f"FAR             : {eer['FAR']:.6f}%")
-        print(f"FRR             : {eer['FRR']:.6f}%")
-        print(f"Minimum EER     : {eer['EER']:.6f}%")
-        print(f"FAR-FRR gap     : {eer['difference']:.6f}%")
-
-        print("\n2. FRR AT 0.1% FAR")
-
-        result = metrics["FRR_at_0.1_percent_FAR"]
-
-        if result is not None:
-
-            print(f"Target FAR      : {result['target_FAR']:.4f}%")
-            print(f"Threshold       : {result['threshold']}")
-            print(f"Actual FAR      : {result['actual_FAR']:.6f}%")
-            print(f"FRR             : {result['FRR']:.6f}%")
-
-        else:
-
-            print("No valid operating point found.")
-
-        print("\n3. FRR AT 0.01% FAR")
-
-        result = metrics["FRR_at_0.01_percent_FAR"]
-
-        if result is not None:
-
-            print(f"Target FAR      : {result['target_FAR']:.4f}%")
-            print(f"Threshold       : {result['threshold']}")
-            print(f"Actual FAR      : {result['actual_FAR']:.6f}%")
-            print(f"FRR             : {result['FRR']:.6f}%")
-
-        else:
-
-            print("No valid operating point found.")
-
-        print("\nDATASET INFORMATION")
-
-        print(
-            f"Genuine pairs   : "
-            f"{metrics['total_genuine_pairs']}"
-        )
-
-        print(
-            f"Imposter pairs  : "
-            f"{metrics['total_imposter_pairs']}"
-        )
-
-        print("=" * 65)
-
     # 11. Save complete experiment
 
     output_file = dataset_path / "face_ahe_far_frr.json"
@@ -901,8 +931,8 @@ def main():
         biometric_metrics
     )
 
-    print(f"\nResults saved: {output_file}")
 
+    
 
 # ============================================================
 # 14. EXECUTION
