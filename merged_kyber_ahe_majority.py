@@ -412,6 +412,7 @@ def compute_metrics(genuine_scores: list[int], imposter_scores: list[int], bit_l
     }
 
 
+
 def compute_majority_metrics(
     genuine_records: list[dict],
     imposter_records: list[dict],
@@ -420,92 +421,156 @@ def compute_majority_metrics(
     fused_length: int,
 ) -> dict:
     """
-    Majority voting using normalized Hamming distances.
+    Majority voting using independent thresholds for:
+        Iris, Face and Fused.
 
-    A comparison is accepted as genuine when at least 2 of:
-        1. Iris
-        2. Face
-        3. Fused
-    have normalized HD <= the common threshold.
+    Genuine if at least 2 out of 3 classifiers vote genuine.
     """
 
     gen = np.array([
         [
-            r["iris_hamming_distance"] / iris_length,
-            r["face_hamming_distance"] / face_length,
-            r["fused_hamming_distance"] / fused_length,
+            r["iris_hamming_distance"],
+            r["face_hamming_distance"],
+            r["fused_hamming_distance"],
         ]
         for r in genuine_records
     ])
 
     imp = np.array([
         [
-            r["iris_hamming_distance"] / iris_length,
-            r["face_hamming_distance"] / face_length,
-            r["fused_hamming_distance"] / fused_length,
+            r["iris_hamming_distance"],
+            r["face_hamming_distance"],
+            r["fused_hamming_distance"],
         ]
         for r in imposter_records
     ])
 
+    lengths = np.array([iris_length, face_length, fused_length])
+
     if gen.size == 0 or imp.size == 0:
         raise ValueError("Both genuine and imposter scores are required.")
 
-    # Candidate thresholds across all three modalities.
-    thresholds = np.concatenate((
-        [-1.0],
-        np.unique(np.concatenate((gen.flatten(), imp.flatten())))
-    ))
+    # Normalize distances separately for each modality.
+    gen = gen / lengths
+    imp = imp / lengths
 
-    # Majority decision: at least 2 of 3 modalities accept.
-    gen_votes = np.array([
-        np.sum(gen <= t, axis=1) >= 2
-        for t in thresholds
-    ])
+    # Candidate thresholds for each classifier.
+    candidates = [
+        np.unique(np.concatenate((
+            [-1.0],
+            gen[:, i],
+            imp[:, i]
+        )))
+        for i in range(3)
+    ]
 
-    imp_votes = np.array([
-        np.sum(imp <= t, axis=1) >= 2
-        for t in thresholds
-    ])
+    # Evaluate all combinations of independent thresholds.
+    best_points = {
+        "eer": None,
+        "0.1": None,
+        "1.0": None,
+    }
 
-    false_accepts = np.sum(imp_votes, axis=1)
-    false_rejects = gen.shape[0] - np.sum(gen_votes, axis=1)
+    best_eer_gap = float("inf")
+    best_frr = {
+        "0.1": float("inf"),
+        "1.0": float("inf"),
+    }
 
-    far = false_accepts / imp.shape[0] * 100.0
-    frr = false_rejects / gen.shape[0] * 100.0
+    best_eer = None
 
-    def point(i):
-        return {
-            "threshold": float(thresholds[i]),
-            "normalized_threshold": float(thresholds[i]),
-            "FAR": float(far[i]),
-            "FRR": float(frr[i]),
-            "GAR": float(100.0 - frr[i]),
-            "false_acceptances": int(false_accepts[i]),
-            "false_rejections": int(false_rejects[i]),
-        }
+    total_combinations = (
+        len(candidates[0])
+        * len(candidates[1])
+        * len(candidates[2])
+    )
 
-    # EER operating point.
-    i_eer = int(np.argmin(np.abs(far - frr)))
-    eer_point = point(i_eer)
-    eer_point["EER"] = float((far[i_eer] + frr[i_eer]) / 2.0)
-    eer_point["difference"] = float(abs(far[i_eer] - frr[i_eer]))
+    with tqdm(
+        total=total_combinations,
+        desc="Majority threshold optimization",
+        unit="combination",
+        dynamic_ncols=True
+    ) as pbar:
 
-    # FRR at specified FAR targets.
+        for ti in candidates[0]:
+            for tf in candidates[1]:
+                for tu in candidates[2]:
+
+                    thresholds = np.array([ti, tf, tu])
+
+                    gen_votes = np.sum(gen <= thresholds, axis=1)
+                    imp_votes = np.sum(imp <= thresholds, axis=1)
+
+                    gen_accepts = gen_votes >= 2
+                    imp_accepts = imp_votes >= 2
+
+                    false_rejects = np.sum(~gen_accepts)
+                    false_accepts = np.sum(imp_accepts)
+
+                    far = false_accepts / len(imp) * 100
+                    frr = false_rejects / len(gen) * 100
+
+                    result = {
+                        "thresholds": {
+                            "iris": float(ti),
+                            "face": float(tf),
+                            "fused": float(tu),
+                        },
+                        "normalized_thresholds": {
+                            "iris": float(ti),
+                            "face": float(tf),
+                            "fused": float(tu),
+                        },
+                        "FAR": float(far),
+                        "FRR": float(frr),
+                        "GAR": float(100 - frr),
+                        "false_acceptances": int(false_accepts),
+                        "false_rejections": int(false_rejects),
+                    }
+
+                    # EER: closest FAR and FRR.
+                    gap = abs(far - frr)
+
+                    if gap < best_eer_gap:
+                        best_eer_gap = gap
+                        best_eer = result.copy()
+
+                    # Operating points at target FAR.
+                    for target in ("0.1", "1.0"):
+                        if far <= float(target) + 1e-12:
+                            if frr < best_frr[target]:
+                                best_frr[target] = frr
+                                best_points[target] = result.copy()
+
+                    pbar.update(1)
+
+
+    if best_eer is None:
+        raise ValueError("Unable to calculate majority EER.")
+
+    best_eer["EER"] = (
+        best_eer["FAR"] + best_eer["FRR"]
+    ) / 2
+
+    best_eer["difference"] = best_eer_gap
+
     frr_at_far = {}
 
-    for target in FAR_TARGETS:
-        valid = np.where(far <= target + 1e-12)[0]
-        p = point(int(valid[-1]))
-        p["target_FAR"] = target
-        frr_at_far[str(target)] = p
+    for target in ("0.1", "1.0"):
+        if best_points[target] is None:
+            raise ValueError(
+                f"No majority operating point found at {target}% FAR."
+            )
+
+        best_points[target]["target_FAR"] = float(target)
+        frr_at_far[target] = best_points[target]
 
     return {
-        "bit_length": None,
-        "threshold_type": "normalized_hamming_distance",
-        "EER_point": eer_point,
+        "threshold_type": "independent_normalized_thresholds",
+        "EER_point": best_eer,
         "FRR_at_FAR": frr_at_far,
-        "genuine_pairs": int(gen.shape[0]),
-        "imposter_pairs": int(imp.shape[0]),
+        "genuine_pairs": int(len(gen)),
+        "imposter_pairs": int(len(imp)),
     }
 
 
@@ -550,6 +615,7 @@ def _format_modality_section(title: str, metrics: dict) -> list[str]:
     return lines
 
 
+
 def _format_majority_section(metrics: dict) -> list[str]:
     lines = [
         "",
@@ -557,34 +623,42 @@ def _format_majority_section(metrics: dict) -> list[str]:
         "  4. MAJORITY VOTING (IRIS + FACE + FUSED)",
         "-" * 65,
         "Decision rule: At least 2 out of 3 classifiers must accept.",
-        "Threshold type: Normalized Hamming distance",
+        "Threshold type: Independent normalized thresholds",
         f"Genuine pairs  : {metrics['genuine_pairs']}",
         f"Imposter pairs : {metrics['imposter_pairs']}",
     ]
 
+    # EER operating point
     e = metrics["EER_point"]
+    thresholds = e["thresholds"]
 
     lines += [
         "",
         "  [At EER]",
-        f"    Threshold (normalized): {e['threshold']:.6f}",
-        f"    EER                   : {e['EER']:.6f}%",
-        f"    FAR                   : {e['FAR']:.6f}%",
-        f"    FRR                   : {e['FRR']:.6f}%",
-        f"    GAR                   : {e['GAR']:.6f}%",
-        f"    FAR-FRR gap           : {e['difference']:.6f}%",
+        f"    Iris threshold  : {thresholds['iris']:.6f}",
+        f"    Face threshold  : {thresholds['face']:.6f}",
+        f"    Fused threshold : {thresholds['fused']:.6f}",
+        f"    EER             : {e['EER']:.6f}%",
+        f"    FAR             : {e['FAR']:.6f}%",
+        f"    FRR             : {e['FRR']:.6f}%",
+        f"    GAR             : {e['GAR']:.6f}%",
+        f"    FAR-FRR gap     : {e['difference']:.6f}%",
     ]
 
+    # FAR operating points
     for target in FAR_TARGETS:
         p = metrics["FRR_at_FAR"][str(target)]
+        thresholds = p["thresholds"]
 
         lines += [
             "",
             f"  [At {target}% FAR]",
-            f"    Threshold (normalized): {p['threshold']:.6f}",
-            f"    FAR                   : {p['FAR']:.6f}%",
-            f"    FRR                   : {p['FRR']:.6f}%",
-            f"    GAR                   : {p['GAR']:.6f}%",
+            f"    Iris threshold  : {thresholds['iris']:.6f}",
+            f"    Face threshold  : {thresholds['face']:.6f}",
+            f"    Fused threshold : {thresholds['fused']:.6f}",
+            f"    FAR             : {p['FAR']:.6f}%",
+            f"    FRR             : {p['FRR']:.6f}%",
+            f"    GAR             : {p['GAR']:.6f}%",
         ]
 
     return lines
