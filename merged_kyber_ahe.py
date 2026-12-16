@@ -296,6 +296,7 @@ def evaluate_pairs(
     records = []
     eval_time = 0.0
     decrypt_time = 0.0
+    plain_time = 0.0
     mismatches = {"iris": 0, "face": 0, "fused": 0}
 
     starts, running = [], 0
@@ -329,17 +330,20 @@ def evaluate_pairs(
         fused_hd = decrypt_weight(fused_xor, sk)
         decrypt_time += time.perf_counter() - t0
 
+        t0 = time.perf_counter()
+        iris_ix = iris_plain[c1] ^ iris_plain[c2]
+        face_ix = face_plain[c1] ^ face_plain[c2]
+        iris_plain_hd = iris_ix.bit_count()
+        face_plain_hd = face_ix.bit_count()
+        fused_plain_hd = (iris_ix ^ face_ix).bit_count()
+        plain_time += time.perf_counter() - t0
+
         if verify:
-            exp_iris = (iris_plain[c1] ^ iris_plain[c2]).bit_count()
-            exp_face = (face_plain[c1] ^ face_plain[c2]).bit_count()
-            exp_fused = (
-                iris_plain[c1] ^ iris_plain[c2] ^ face_plain[c1] ^ face_plain[c2]
-            ).bit_count()
-            if exp_iris != iris_hd:
+            if iris_plain_hd != iris_hd:
                 mismatches["iris"] += 1
-            if exp_face != face_hd:
+            if face_plain_hd != face_hd:
                 mismatches["face"] += 1
-            if exp_fused != fused_hd:
+            if fused_plain_hd != fused_hd:
                 mismatches["fused"] += 1
 
         records.append({
@@ -351,9 +355,12 @@ def evaluate_pairs(
             "iris_hamming_distance": iris_hd,
             "face_hamming_distance": face_hd,
             "fused_hamming_distance": fused_hd,
+            "iris_plaintext_hamming_distance": iris_plain_hd,
+            "face_plaintext_hamming_distance": face_plain_hd,
+            "fused_plaintext_hamming_distance": fused_plain_hd,
         })
 
-    return records, eval_time, decrypt_time, mismatches
+    return records, eval_time, decrypt_time, plain_time, mismatches
 
 
 # ============================================================
@@ -453,11 +460,16 @@ def _format_modality_section(title: str, metrics: dict) -> list[str]:
     return lines
 
 
-def build_report(iris_metrics: dict, face_metrics: dict, fused_metrics: dict, stats: dict) -> str:
-    bar = "=" * 65
+def build_report(
+    enc_metrics: dict[str, dict],
+    plain_metrics: dict[str, dict],
+    stats: dict,
+) -> str:
+    bar = "=" * 75
+    fused_metrics = enc_metrics["fused"]
     lines = [
         bar,
-        "    MERGED IRIS + FACE KYBER-AHE VERIFICATION RESULTS",
+        "   MERGED IRIS + FACE KYBER-AHE (ENCRYPTED & PLAINTEXT) VERIFICATION",
         bar,
         "",
         "DATASET",
@@ -468,30 +480,41 @@ def build_report(iris_metrics: dict, face_metrics: dict, fused_metrics: dict, st
         f"Imposter pairs evaluated           : {fused_metrics['imposter_pairs']} (of {stats['imposter_available']} available)",
     ]
 
-    lines += _format_modality_section("1. IRIS ONLY", iris_metrics)
-    lines += _format_modality_section("2. FACE ONLY", face_metrics)
-    lines += _format_modality_section("3. FUSED (IRIS + FACE)", fused_metrics)
+    for domain_label, domain_metrics in (
+        ("ENCRYPTED DOMAIN (KYBER-AHE)", enc_metrics),
+        ("PLAINTEXT DOMAIN", plain_metrics),
+    ):
+        lines += [
+            "",
+            bar,
+            f"  {domain_label}",
+            bar,
+        ]
+        lines += _format_modality_section("1. IRIS ONLY", domain_metrics["iris"])
+        lines += _format_modality_section("2. FACE ONLY", domain_metrics["face"])
+        lines += _format_modality_section("3. FUSED (IRIS + FACE)", domain_metrics["fused"])
 
     lines += [
         "",
-        "-" * 65,
-        "  SUMMARY TABLE (FAR / FRR)",
-        "-" * 65,
-        f"{'Modality':<10} | {'Op. Point':<12} | {'Thresh':>6} | {'FAR (%)':>10} | {'FRR (%)':>10}",
-        "-" * 65,
+        "-" * 75,
+        "  SUMMARY TABLE (ENCRYPTED VS PLAINTEXT FAR / FRR)",
+        "-" * 75,
+        f"{'Domain':<10} | {'Modality':<8} | {'Op. Point':<13} | {'Thresh':>6} | {'FAR (%)':>10} | {'FRR (%)':>10}",
+        "-" * 75,
     ]
 
-    for mod_name, m in [("Iris", iris_metrics), ("Face", face_metrics), ("Fused", fused_metrics)]:
-        e = m["EER_point"]
-        eer_label = f"EER ({e['EER']:.2f}%)"
-        lines.append(
-            f"{mod_name:<10} | {eer_label:<12} | {e['threshold']:>6} | {e['FAR']:>10.4f} | {e['FRR']:>10.4f}"
-        )
-        for target in FAR_TARGETS:
-            p = m["FRR_at_FAR"][str(target)]
+    for domain_name, dm in (("Encrypted", enc_metrics), ("Plaintext", plain_metrics)):
+        for mod_name, m in (("Iris", dm["iris"]), ("Face", dm["face"]), ("Fused", dm["fused"])):
+            e = m["EER_point"]
+            eer_label = f"EER ({e['EER']:.2f}%)"
             lines.append(
-                f"{mod_name:<10} | {f'{target}% FAR':<12} | {p['threshold']:>6} | {p['FAR']:>10.4f} | {p['FRR']:>10.4f}"
+                f"{domain_name:<10} | {mod_name:<8} | {eer_label:<13} | {e['threshold']:>6} | {e['FAR']:>10.4f} | {e['FRR']:>10.4f}"
             )
+            for target in FAR_TARGETS:
+                p = m["FRR_at_FAR"][str(target)]
+                lines.append(
+                    f"{domain_name:<10} | {mod_name:<8} | {f'{target}% FAR':<13} | {p['threshold']:>6} | {p['FAR']:>10.4f} | {p['FRR']:>10.4f}"
+                )
 
     lines += [
         "",
@@ -501,6 +524,7 @@ def build_report(iris_metrics: dict, face_metrics: dict, fused_metrics: dict, st
         f"{'Encryption':<28}: {stats['encryption_time']:.4f}",
         f"{'Homomorphic XOR evaluation':<28}: {stats['eval_time']:.4f}",
         f"{'Decryption':<28}: {stats['decrypt_time']:.4f}",
+        f"{'Plaintext XOR evaluation':<28}: {stats['plain_time']:.6f}",
         f"{'Total execution':<28}: {stats['total_time']:.4f}",
     ]
 
@@ -529,6 +553,12 @@ def save_csv(path: Path, records: list[dict]):
         "face_normalized_hd",
         "fused_hamming_distance",
         "fused_normalized_hd",
+        "iris_plaintext_hamming_distance",
+        "iris_plaintext_normalized_hd",
+        "face_plaintext_hamming_distance",
+        "face_plaintext_normalized_hd",
+        "fused_plaintext_hamming_distance",
+        "fused_plaintext_normalized_hd",
     ]
     with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
@@ -645,28 +675,48 @@ def main():
     )
 
     print("\n6. Evaluating genuine pairs...")
-    g_rec, g_eval, g_dec, g_bad = evaluate_pairs("genuine", gen_groups, gen_sel, **common)
+    g_rec, g_eval, g_dec, g_plain_t, g_bad = evaluate_pairs("genuine", gen_groups, gen_sel, **common)
 
     print("\n7. Evaluating imposter pairs...")
-    i_rec, i_eval, i_dec, i_bad = evaluate_pairs("imposter", imp_groups, imp_sel, **common)
+    i_rec, i_eval, i_dec, i_plain_t, i_bad = evaluate_pairs("imposter", imp_groups, imp_sel, **common)
 
-    # 7. Biometric metrics for Iris, Face, and Fused
-    print("\n8. Computing FAR/FRR metrics...")
-    iris_metrics = compute_metrics(
-        [r["iris_hamming_distance"] for r in g_rec],
-        [r["iris_hamming_distance"] for r in i_rec],
-        iris_padded_length,
-    )
-    face_metrics = compute_metrics(
-        [r["face_hamming_distance"] for r in g_rec],
-        [r["face_hamming_distance"] for r in i_rec],
-        face_padded_length,
-    )
-    fused_metrics = compute_metrics(
-        [r["fused_hamming_distance"] for r in g_rec],
-        [r["fused_hamming_distance"] for r in i_rec],
-        fused_padded_length,
-    )
+    # 7. Biometric metrics for Iris, Face, and Fused (Encrypted & Plaintext)
+    print("\n8. Computing FAR/FRR metrics (encrypted and plaintext)...")
+    enc_metrics = {
+        "iris": compute_metrics(
+            [r["iris_hamming_distance"] for r in g_rec],
+            [r["iris_hamming_distance"] for r in i_rec],
+            iris_padded_length,
+        ),
+        "face": compute_metrics(
+            [r["face_hamming_distance"] for r in g_rec],
+            [r["face_hamming_distance"] for r in i_rec],
+            face_padded_length,
+        ),
+        "fused": compute_metrics(
+            [r["fused_hamming_distance"] for r in g_rec],
+            [r["fused_hamming_distance"] for r in i_rec],
+            fused_padded_length,
+        ),
+    }
+
+    plain_metrics = {
+        "iris": compute_metrics(
+            [r["iris_plaintext_hamming_distance"] for r in g_rec],
+            [r["iris_plaintext_hamming_distance"] for r in i_rec],
+            iris_padded_length,
+        ),
+        "face": compute_metrics(
+            [r["face_plaintext_hamming_distance"] for r in g_rec],
+            [r["face_plaintext_hamming_distance"] for r in i_rec],
+            face_padded_length,
+        ),
+        "fused": compute_metrics(
+            [r["fused_plaintext_hamming_distance"] for r in g_rec],
+            [r["fused_plaintext_hamming_distance"] for r in i_rec],
+            fused_padded_length,
+        ),
+    }
 
     stats = {
         "subjects_used": len(subjects),
@@ -682,6 +732,7 @@ def main():
         "encryption_time": encryption_time,
         "eval_time": g_eval + i_eval,
         "decrypt_time": g_dec + i_dec,
+        "plain_time": g_plain_t + i_plain_t,
         "total_time": time.perf_counter() - total_start,
         "verify_mismatches": (
             {k: g_bad[k] + i_bad[k] for k in ("iris", "face", "fused")}
@@ -690,7 +741,7 @@ def main():
     }
 
     # 8. Print & save outputs
-    report = build_report(iris_metrics, face_metrics, fused_metrics, stats)
+    report = build_report(enc_metrics, plain_metrics, stats)
     print("\n" + report)
 
     report_path = args.output_dir / "merged_kyber_ahe_report.txt"
@@ -704,6 +755,9 @@ def main():
         r["iris_normalized_hd"] = r["iris_hamming_distance"] / iris_padded_length
         r["face_normalized_hd"] = r["face_hamming_distance"] / face_padded_length
         r["fused_normalized_hd"] = r["fused_hamming_distance"] / fused_padded_length
+        r["iris_plaintext_normalized_hd"] = r["iris_plaintext_hamming_distance"] / iris_padded_length
+        r["face_plaintext_normalized_hd"] = r["face_plaintext_hamming_distance"] / face_padded_length
+        r["fused_plaintext_normalized_hd"] = r["fused_plaintext_hamming_distance"] / fused_padded_length
     save_csv(csv_path, records)
 
     with open(json_path, "w", encoding="utf-8") as f:
@@ -716,9 +770,8 @@ def main():
                 "seed": args.seed,
             },
             "statistics": stats,
-            "iris_metrics": iris_metrics,
-            "face_metrics": face_metrics,
-            "fused_metrics": fused_metrics,
+            "encrypted_metrics": enc_metrics,
+            "plaintext_metrics": plain_metrics,
         }, f, indent=4)
 
     print(f"\nSaved outputs to:\n  - {report_path}\n  - {csv_path}\n  - {json_path}")
