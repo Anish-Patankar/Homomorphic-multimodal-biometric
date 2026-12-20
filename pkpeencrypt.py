@@ -18,7 +18,7 @@ def kPkeEncrypt(ekPKE, m, r, kyberVariant = "ML-KEM-512"):
     # print(type(ekPKE))
     # print(ekPKE)
     # print(len(ekPKE))
-    rho = ekPKE[(i*k)*384:]
+    rho = ekPKE[(k)*384:]
     # print("size of rho is")
     # print(len(rho))
     A_hat=[[None for _ in range(k)] for _ in range(k)]
